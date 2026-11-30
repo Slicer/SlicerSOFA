@@ -1,15 +1,21 @@
-name: Linux build pilot
+name: Linux build
 
-# Pilot (see docs/adr/0002): measure how long building and testing SlicerSOFA
-# takes on a GitHub-hosted runner, against a prebuilt Slicer tree published as
-# the rolling `nightly` release of Sunderlandkyl/Slicer (the pre-upstream
-# GitHub Actions build of Slicer, Slicer#9391). Measurement only: it publishes
-# nothing and runs only on its own branch or by hand.
+# Builds SlicerSOFA and runs its tests on a GitHub-hosted runner, against a
+# prebuilt Slicer `main` tree published as the rolling `nightly` release of
+# Sunderlandkyl/Slicer (the pre-upstream GitHub Actions build of Slicer,
+# Slicer#9391). Started as the pilot of docs/adr/0002; measurements and the
+# decision are in docs/adr/0003. A non-required check: it publishes nothing.
+# The weekly run catches a Slicer nightly that breaks the build while
+# SlicerSOFA itself is unchanged.
 
 on:
   push:
-    branches: [ci/kyle-nightly-pilot]
+    branches: [main]
     paths-ignore: ['docs/**']
+  pull_request:
+    paths-ignore: ['docs/**']
+  schedule:
+    - cron: '0 5 * * 1'
   workflow_dispatch:
     inputs:
       parallel:
@@ -19,9 +25,10 @@ on:
 permissions:
   contents: read
 
+# A newer commit of a pull request replaces the run of the previous one.
 concurrency:
-  group: linux-build-pilot-${{ github.ref }}
-  cancel-in-progress: false
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SLICER_REPOSITORY: Sunderlandkyl/Slicer
@@ -153,7 +160,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Linux build pilot"
+            echo "## Linux build"
             echo "Slicer ${{ steps.slicer.outputs.slicer-version }} r${{ steps.slicer.outputs.slicer-revision }} (${{ steps.slicer.outputs.slicer-commit }}), -j$SLICER_PARALLEL"
             echo
             cat "$RUNNER_TEMP/pilot/times.md"
@@ -171,7 +178,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: pilot-logs
+          name: linux-build-logs
           if-no-files-found: ignore
           retention-days: 14
           path: |
