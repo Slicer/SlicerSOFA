@@ -6,10 +6,9 @@ name: Linux build pilot
 # GitHub Actions build of Slicer, Slicer#9391). Measurement only: it publishes
 # nothing and runs only on its own branch or by hand.
 
+# Measured (see docs/adr/0002 on preview); by hand only, so that the Windows
+# and macOS pilot on this branch does not rebuild Linux on every push.
 on:
-  push:
-    branches: [ci/kyle-nightly-pilot]
-    paths-ignore: ['docs/**']
   workflow_dispatch:
     inputs:
       parallel:

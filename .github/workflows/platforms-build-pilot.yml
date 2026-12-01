@@ -1,0 +1,218 @@
+name: Windows and macOS build pilot
+
+# Pilot: measure how long building and testing SlicerSOFA takes on the
+# GitHub-hosted Windows and macOS runners, against the prebuilt Slicer trees
+# of the `nightly` release of Sunderlandkyl/Slicer (Slicer#9391), as the Linux
+# pilot did (docs/adr/0002 on preview). Measurement only: publishes nothing,
+# runs only on its own branch or by hand.
+
+on:
+  push:
+    branches: [ci/kyle-nightly-pilot]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-build-pilot-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SLICER_REPOSITORY: Sunderlandkyl/Slicer
+  SLICER_CI_REF: 68b9374fbd5a32cfe4afdfcc1438ffdea3fff688
+  # Read by CMake as the default launcher of every project it configures, the
+  # external projects included. Ignored by the Visual Studio generators, so
+  # harmless on Windows, where there is no compiler cache.
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_COMPRESS: "true"
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-test:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-2022
+            parallel: 4
+          - platform: macos-arm64
+            runner: macos-15
+            # 3 cores and 7 GB: heavy SOFA files take 1.5-2 GB each to compile.
+            parallel: 3
+          - platform: macos
+            runner: macos-15-intel
+            parallel: 4
+    env:
+      SLICER_PARALLEL: ${{ matrix.parallel }}
+      # The external projects (SOFA among them) are built by `cmake --build`
+      # without -j, so their parallelism comes from here.
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.parallel }}
+      # MSBuild: compile the files of a project in parallel, whatever flags
+      # the external projects were configured with.
+      UseMultiToolTask: ${{ matrix.platform == 'windows' && 'true' || '' }}
+      EnforceProcessCountAcrossBuilds: ${{ matrix.platform == 'windows' && 'true' || '' }}
+    steps:
+      - name: Record start
+        run: |
+          echo "PILOT_T0=$(date +%s)" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pilot"
+          printf '| Phase | Seconds |\n|---|---:|\n' > "$RUNNER_TEMP/pilot/times.md"
+          df -h . || true
+
+      - name: Enable long paths in git
+        if: matrix.platform == 'windows'
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      # Samples used memory (MiB) and used disk (MiB) every 20 s.
+      - name: Start resource monitor
+        run: |
+          cat > "$RUNNER_TEMP/pilot/sample.sh" <<'EOF'
+          case "$RUNNER_OS" in
+            Linux) mem=$(free -m | awk '/Mem:/{print $3}') ;;
+            macOS)
+              ps=$(sysctl -n hw.pagesize)
+              mem=$(vm_stat | awk -v ps="$ps" '/Pages active|Pages wired down|Pages occupied by compressor/{gsub("\\.","",$NF); s+=$NF} END{printf "%d", s*ps/1048576}') ;;
+            Windows)
+              mem=$(powershell -NoProfile -Command '$o=Get-CimInstance Win32_OperatingSystem; [int](($o.TotalVisibleMemorySize-$o.FreePhysicalMemory)/1024)' | tr -d '\r') ;;
+          esac
+          disk=$(df -Pm "$GITHUB_WORKSPACE" | awk 'NR==2{print $3}')
+          echo "$(date +%s) ${mem:-0} ${disk:-0}"
+          EOF
+          nohup bash -c "while true; do bash '$RUNNER_TEMP/pilot/sample.sh'; sleep 20; done" \
+            > "$RUNNER_TEMP/pilot/resources.log" 2>&1 &
+          bash "$RUNNER_TEMP/pilot/sample.sh"
+
+      - name: Set up Slicer build
+        id: slicer
+        uses: Sunderlandkyl/Slicer/.github/actions/setup-slicer-build@68b9374fbd5a32cfe4afdfcc1438ffdea3fff688
+        with:
+          repository: ${{ env.SLICER_REPOSITORY }}
+          ref: ${{ env.SLICER_CI_REF }}
+          release-tag: nightly
+          compiler-cache: "false"
+
+      - name: Install software OpenGL
+        if: matrix.platform == 'windows'
+        run: '"$SLICER_CI" install-software-opengl'
+
+      - name: Time restore
+        run: |
+          echo "| Restore (checkout, packages, CMake, Slicer tree, Qt) | $(( $(date +%s) - PILOT_T0 )) |" >> "$RUNNER_TEMP/pilot/times.md"
+          echo "Slicer ${{ steps.slicer.outputs.slicer-version }} r${{ steps.slicer.outputs.slicer-revision }} commit ${{ steps.slicer.outputs.slicer-commit }}, Qt ${{ steps.slicer.outputs.qt-dir }}"
+          df -h "$SLICER_ROOT" || true
+
+      - name: Set up ccache
+        if: matrix.platform != 'windows'
+        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        with:
+          key: sofa-${{ matrix.platform }}-${{ hashFiles('SuperBuild/**', 'SuperBuild.cmake') }}
+          restore-keys: sofa-${{ matrix.platform }}-
+          max-size: 3G
+          install: binary
+
+      - name: Reset ccache statistics
+        if: matrix.platform != 'windows'
+        run: ccache --version | head -1; ccache -s; ccache -z
+
+      - name: Configure
+        run: |
+          t=$(date +%s)
+          "$SLICER_CI" extension-configure
+          echo "| Configure (outer superbuild) | $(( $(date +%s) - t )) |" >> "$RUNNER_TEMP/pilot/times.md"
+
+      # Built in three parts only so that each is timed.
+      - name: Build superbuild dependencies
+        run: |
+          cfg=(); [ "$RUNNER_OS" = Windows ] && cfg=(--config Release)
+          t=$(date +%s)
+          cmake --build "$SLICER_ROOT/ext-build" "${cfg[@]}" --parallel "$SLICER_PARALLEL" \
+            --target Boost Eigen3 GLEW tinyxml2 pybind11
+          echo "| Superbuild dependencies | $(( $(date +%s) - t )) |" >> "$RUNNER_TEMP/pilot/times.md"
+
+      - name: Build SOFA
+        run: |
+          cfg=(); [ "$RUNNER_OS" = Windows ] && cfg=(--config Release)
+          t=$(date +%s)
+          rc=0
+          cmake --build "$SLICER_ROOT/ext-build" "${cfg[@]}" --parallel "$SLICER_PARALLEL" --target Sofa || rc=$?
+          if [ $rc -ne 0 ] && [ "$SLICER_PARALLEL" -gt 2 ]; then
+            p=$(( SLICER_PARALLEL - 1 ))
+            echo "::warning::SOFA build failed at -j$SLICER_PARALLEL, retrying at -j$p (out of memory?)"
+            export CMAKE_BUILD_PARALLEL_LEVEL=$p
+            cmake --build "$SLICER_ROOT/ext-build" "${cfg[@]}" --parallel "$p" --target Sofa
+          elif [ $rc -ne 0 ]; then
+            exit $rc
+          fi
+          echo "| SOFA (configure + build, with plugins and SofaPython3) | $(( $(date +%s) - t )) |" >> "$RUNNER_TEMP/pilot/times.md"
+          if [ "$RUNNER_OS" != Windows ]; then
+            ccache -s
+            grep -E '^CMAKE_(C|CXX)_COMPILER_LAUNCHER' "$SLICER_ROOT/ext-build/Sofa-build/CMakeCache.txt" \
+              || echo "::warning::SOFA was configured without a compiler launcher"
+          fi
+
+      - name: Build extension
+        run: |
+          t=$(date +%s)
+          "$SLICER_CI" extension-build
+          echo "| Extension (inner build) | $(( $(date +%s) - t )) |" >> "$RUNNER_TEMP/pilot/times.md"
+          [ "$RUNNER_OS" = Windows ] || ccache -s
+          du -sh "$SLICER_ROOT/ext-build" || true
+
+      - name: Test
+        id: test
+        continue-on-error: true
+        run: |
+          t=$(date +%s)
+          rc=0
+          "$SLICER_CI" extension-test || rc=$?
+          echo "| Tests | $(( $(date +%s) - t )) |" >> "$RUNNER_TEMP/pilot/times.md"
+          cfg=(); [ "$RUNNER_OS" = Windows ] && cfg=(-C Release)
+          n=$(ctest --test-dir "$SLICER_ROOT/ext-build/inner-build" "${cfg[@]}" -N | tr -d '\r' | sed -n 's/^Total Tests: //p')
+          echo "Tests registered: ${n:-0} (10 expected)"
+          [ "${n:-0}" -gt 0 ] || { echo "::error::no tests were registered"; exit 1; }
+          exit $rc
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.platform }} build pilot"
+            echo "Slicer ${{ steps.slicer.outputs.slicer-version }} r${{ steps.slicer.outputs.slicer-revision }} (${{ steps.slicer.outputs.slicer-commit }}), ${{ matrix.runner }}, -j$SLICER_PARALLEL"
+            echo
+            cat "$RUNNER_TEMP/pilot/times.md"
+            echo "| **Total job so far** | **$(( $(date +%s) - PILOT_T0 ))** |"
+            echo
+            awk 'NR==1{m=$2;d0=$3;d=$3} {if($2>m)m=$2; if($3>d)d=$3} END{printf "Peak memory used: %d MiB; disk used: %d MiB at start, %d MiB peak\n", m, d0, d}' \
+              "$RUNNER_TEMP/pilot/resources.log" || true
+            if [ "$RUNNER_OS" != Windows ]; then echo '```'; ccache -s 2>/dev/null || true; echo '```'; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pilot-logs-${{ matrix.platform }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/pilot/
+            ${{ env.SLICER_OUTPUT_DIR }}/*.xml
+            ${{ env.SLICER_ROOT }}/ext-build/Sofa-prefix/src/Sofa-stamp/*.log
+            ${{ env.SLICER_ROOT }}/ext-build/inner-build/Testing/Temporary/LastTest.log
+
+      - name: Fail if tests failed
+        if: steps.test.outcome == 'failure'
+        run: exit 1
