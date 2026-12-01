@@ -11,6 +11,11 @@ on:
     branches: [ci/kyle-nightly-pilot]
     paths-ignore: ['docs/**']
   workflow_dispatch:
+    inputs:
+      cdash:
+        description: "Submit the results to slicer.cdash.org (SlicerPreview, track Extensions-GitHubActions)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -186,6 +191,28 @@ jobs:
           echo "Tests registered: ${n:-0} (10 expected)"
           [ "${n:-0}" -gt 0 ] || { echo "::error::no tests were registered"; exit 1; }
           exit $rc
+
+      # Test of reporting to the Slicer dashboard; by hand only. The script
+      # takes the generator and source directory from the build tree's cache
+      # and normalises the paths (on Windows the build is on C:, the
+      # workspace and the runner's temporary directory on D:).
+      - name: Submit to CDash
+        if: inputs.cdash
+        env:
+          CDASH_SITE: github-actions.${{ matrix.runner }}
+          CDASH_BUILD_NAME: SlicerSOFA-${{ matrix.platform }}-GitHubActions-${{ github.ref_name }}-${{ github.sha }}-Slicer-r${{ steps.slicer.outputs.slicer-revision }}
+        run: |
+          notes="$RUNNER_TEMP/pilot/cdash-notes.txt"
+          {
+            echo "SlicerSOFA built by GitHub Actions, not by the Slicer extensions factory."
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "Against the prebuilt Slicer nightly of Sunderlandkyl/Slicer (Slicer#9391), commit ${{ steps.slicer.outputs.slicer-commit }}."
+          } > "$notes"
+          export CDASH_NOTES="$notes"
+          # As slicer-ci.sh runs the tests.
+          export QTWEBENGINE_DISABLE_SANDBOX=1
+          [ "$RUNNER_OS" = Windows ] && export GALLIUM_DRIVER=llvmpipe
+          ctest -V -S .github/ci/cdash-submit.cmake
 
       - name: Summary
         if: always()

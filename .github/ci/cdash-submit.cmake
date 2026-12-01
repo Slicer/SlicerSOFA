@@ -9,25 +9,38 @@
 # compile warnings of the job itself are not repeated here), runs the tests
 # of the inner build, and submits. Reads from the environment:
 #   SLICER_ROOT, CDASH_BUILD_NAME, CDASH_SITE, CDASH_NOTES (a file),
-#   SLICER_BUILD_TYPE, CMAKE_GENERATOR (default Ninja)
+#   SLICER_BUILD_TYPE, SLICER_PARALLEL
+# The source directory, the generator and its platform are taken from the
+# build tree's cache, so that the configure matches the one the job ran
+# (Ninja on Linux and macOS, Visual Studio on Windows).
 
-set(CTEST_SOURCE_DIRECTORY "$ENV{GITHUB_WORKSPACE}")
-set(CTEST_BINARY_DIRECTORY "$ENV{SLICER_ROOT}/ext-build")
+file(TO_CMAKE_PATH "$ENV{SLICER_ROOT}/ext-build" CTEST_BINARY_DIRECTORY)
+file(TO_CMAKE_PATH "$ENV{CDASH_NOTES}" CTEST_NOTES_FILES)
+foreach(_var CMAKE_HOME_DIRECTORY CMAKE_GENERATOR CMAKE_GENERATOR_PLATFORM)
+  file(STRINGS "${CTEST_BINARY_DIRECTORY}/CMakeCache.txt" _line REGEX "^${_var}:[A-Z]+=")
+  string(REGEX REPLACE "^[^=]*=" "" ${_var} "${_line}")
+endforeach()
+set(CTEST_SOURCE_DIRECTORY "${CMAKE_HOME_DIRECTORY}")
+set(CTEST_CMAKE_GENERATOR "${CMAKE_GENERATOR}")
+if(CMAKE_GENERATOR_PLATFORM)
+  set(CTEST_CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}")
+endif()
 set(CTEST_SITE "$ENV{CDASH_SITE}")
 set(CTEST_BUILD_NAME "$ENV{CDASH_BUILD_NAME}")
 set(CTEST_BUILD_CONFIGURATION "$ENV{SLICER_BUILD_TYPE}")
-if(DEFINED ENV{CMAKE_GENERATOR})
-  set(CTEST_CMAKE_GENERATOR "$ENV{CMAKE_GENERATOR}")
-else()
-  set(CTEST_CMAKE_GENERATOR "Ninja")
-endif()
+# The configuration the tests of a multi-configuration generator run in.
+set(CTEST_CONFIGURATION_TYPE "$ENV{SLICER_BUILD_TYPE}")
 set(CTEST_SUBMIT_URL "https://slicer.cdash.org/submit.php?project=SlicerPreview")
-set(CTEST_NOTES_FILES "$ENV{CDASH_NOTES}")
+message("source ${CTEST_SOURCE_DIRECTORY}, build ${CTEST_BINARY_DIRECTORY}, generator ${CTEST_CMAKE_GENERATOR} ${CTEST_CMAKE_GENERATOR_PLATFORM}, ${CTEST_BUILD_CONFIGURATION}")
 
 ctest_start(Experimental TRACK "Extensions-GitHubActions")
 ctest_configure(RETURN_VALUE configure_rv)
 ctest_build(RETURN_VALUE build_rv NUMBER_ERRORS build_errors)
-ctest_test(BUILD "${CTEST_BINARY_DIRECTORY}/inner-build" RETURN_VALUE test_rv)
+set(_parallel 1)
+if(DEFINED ENV{SLICER_PARALLEL})
+  set(_parallel "$ENV{SLICER_PARALLEL}")
+endif()
+ctest_test(BUILD "${CTEST_BINARY_DIRECTORY}/inner-build" PARALLEL_LEVEL ${_parallel} RETURN_VALUE test_rv)
 ctest_submit(RETURN_VALUE submit_rv BUILD_ID cdash_build_id)
 
 message("configure=${configure_rv} build=${build_rv} (${build_errors} errors) test=${test_rv} submit=${submit_rv} buildid=${cdash_build_id}")
