@@ -11,6 +11,10 @@ name: Linux build pilot
 on:
   workflow_dispatch:
     inputs:
+      cdash:
+        description: "Submit the results to slicer.cdash.org (SlicerPreview, track Extensions-GitHubActions)"
+        type: boolean
+        default: false
       parallel:
         description: "Build jobs (default 4; 3 if the runner runs out of memory)"
         default: "4"
@@ -147,6 +151,20 @@ jobs:
           echo "Tests registered: ${n:-0} (10 expected)"
           [ "${n:-0}" -gt 0 ] || { echo "::error::no tests were registered"; exit 1; }
           exit $rc
+
+      # Test of reporting to the Slicer dashboard; by hand only.
+      - name: Submit to CDash
+        if: inputs.cdash
+        env:
+          CDASH_SITE: github-actions.ubuntu-22.04
+          CDASH_BUILD_NAME: SlicerSOFA-linux-GitHubActions-${{ github.ref_name }}-${{ github.sha }}-Slicer-r${{ steps.slicer.outputs.slicer-revision }}
+        run: |
+          echo "SlicerSOFA built by GitHub Actions, not by the Slicer extensions factory." > "$RUNNER_TEMP/pilot/cdash-notes.txt"
+          echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> "$RUNNER_TEMP/pilot/cdash-notes.txt"
+          echo "Against the prebuilt Slicer nightly of Sunderlandkyl/Slicer (Slicer#9391), commit ${{ steps.slicer.outputs.slicer-commit }}." >> "$RUNNER_TEMP/pilot/cdash-notes.txt"
+          export CDASH_NOTES="$RUNNER_TEMP/pilot/cdash-notes.txt"
+          export LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_DISABLE_SANDBOX=1
+          xvfb-run -a -s "-screen 0 1920x1080x24" ctest -V -S .github/ci/cdash-submit.cmake
 
       - name: Summary
         if: always()
