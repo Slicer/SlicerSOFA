@@ -88,7 +88,9 @@ jobs:
             Windows)
               mem=$(powershell -NoProfile -Command '$o=Get-CimInstance Win32_OperatingSystem; [int](($o.TotalVisibleMemorySize-$o.FreePhysicalMemory)/1024)' | tr -d '\r') ;;
           esac
-          disk=$(df -Pm "$GITHUB_WORKSPACE" | awk 'NR==2{print $3}')
+          # The drive the build is on (C:/S on Windows, not the workspace's D:).
+          vol=/; [ "$RUNNER_OS" = Windows ] && vol=C:/
+          disk=$(df -Pm "$vol" 2>/dev/null | awk 'NR==2{print $3}')
           echo "$(date +%s) ${mem:-0} ${disk:-0}"
           EOF
           nohup bash -c "while true; do bash '$RUNNER_TEMP/pilot/sample.sh'; sleep 20; done" \
@@ -200,6 +202,18 @@ jobs:
             if [ "$RUNNER_OS" != Windows ]; then echo '```'; ccache -s 2>/dev/null || true; echo '```'; fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Gathered in one directory first: upload-artifact needs the files under a
+      # common root, and on Windows the build (C:) and the runner's temporary
+      # directory (D:) are on different drives.
+      - name: Collect logs
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/pilot/logs"
+          mkdir -p "$d"
+          cp "$SLICER_OUTPUT_DIR"/*.xml "$d/" 2>/dev/null || true
+          cp "$SLICER_ROOT"/ext-build/Sofa-prefix/src/Sofa-stamp/*.log "$d/" 2>/dev/null || true
+          cp "$SLICER_ROOT"/ext-build/inner-build/Testing/Temporary/LastTest.log "$d/" 2>/dev/null || true
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -207,11 +221,7 @@ jobs:
           name: pilot-logs-${{ matrix.platform }}
           if-no-files-found: ignore
           retention-days: 14
-          path: |
-            ${{ runner.temp }}/pilot/
-            ${{ env.SLICER_OUTPUT_DIR }}/*.xml
-            ${{ env.SLICER_ROOT }}/ext-build/Sofa-prefix/src/Sofa-stamp/*.log
-            ${{ env.SLICER_ROOT }}/ext-build/inner-build/Testing/Temporary/LastTest.log
+          path: ${{ runner.temp }}/pilot/
 
       - name: Fail if tests failed
         if: steps.test.outcome == 'failure'
