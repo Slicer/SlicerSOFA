@@ -5,6 +5,19 @@
 set(ep_common_c_flags "${CMAKE_C_FLAGS_INIT} ${ADDITIONAL_C_FLAGS}")
 set(ep_common_cxx_flags "${CMAKE_CXX_FLAGS_INIT} ${ADDITIONAL_CXX_FLAGS}")
 
+# A compiler launcher (ccache, sccache) given to the top-level configure is
+# passed on to every project of the superbuild: SOFA is almost all of the
+# compile, so a launcher that stops at the top-level project caches almost
+# nothing. Only when one is given, so that a build without one configures the
+# external projects exactly as before.
+set(ep_common_compiler_launcher_args)
+foreach(_lang C CXX)
+  if(DEFINED CMAKE_${_lang}_COMPILER_LAUNCHER)
+    list(APPEND ep_common_compiler_launcher_args
+      -DCMAKE_${_lang}_COMPILER_LAUNCHER:STRING=${CMAKE_${_lang}_COMPILER_LAUNCHER})
+  endif()
+endforeach()
+
 #-----------------------------------------------------------------------------
 # Top-level "external" project
 #-----------------------------------------------------------------------------
@@ -38,6 +51,7 @@ ExternalProject_Add(${proj}
     -DCMAKE_C_FLAGS:STRING=${ep_common_c_flags}
     -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}
     -DCMAKE_CXX_FLAGS:STRING=${ep_common_cxx_flags}
+    ${ep_common_compiler_launcher_args}
     -DCMAKE_CXX_STANDARD:STRING=${CMAKE_CXX_STANDARD}
     -DCMAKE_CXX_STANDARD_REQUIRED:BOOL=${CMAKE_CXX_STANDARD_REQUIRED}
     -DCMAKE_CXX_EXTENSIONS:BOOL=${CMAKE_CXX_EXTENSIONS}
